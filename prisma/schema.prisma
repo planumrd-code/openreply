@@ -23,6 +23,7 @@ model User {
   ownedWorkspaces   Workspace[]       @relation("WorkspaceOwner")
   workspaceMembers  WorkspaceMember[]
   sentInvitations   WorkspaceInvitation[] @relation("WorkspaceInvitationsSent")
+  passkeys          Passkey[]
 }
 
 model Account {
@@ -62,6 +63,47 @@ model VerificationToken {
   expires    DateTime
 
   @@unique([identifier, token])
+}
+
+/// A fingerprint / Face ID credential. Only the public key is stored: the
+/// private key and the biometrics never leave the user's device.
+model Passkey {
+  id           String    @id @default(cuid())
+  userId       String
+  credentialId String    @unique
+  publicKey    Bytes
+  counter      BigInt    @default(0)
+  transports   String[]
+  name         String
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+enum LoginChallengeKind {
+  EMAIL_CODE
+  PASSKEY_LOGIN
+  PASSKEY_REGISTER
+}
+
+/// Short-lived, single-use login state. The row id lives in an httpOnly cookie,
+/// so a code or passkey answer only works in the browser that asked for it.
+model LoginChallenge {
+  id        String             @id
+  kind      LoginChallengeKind
+  email     String?
+  userId    String?
+  /// HMAC of the emailed code, or the WebAuthn challenge.
+  secret    String
+  attempts  Int                @default(0)
+  expiresAt DateTime
+  createdAt DateTime           @default(now())
+
+  @@index([email, createdAt])
+  @@index([createdAt])
 }
 
 model Workspace {

@@ -18,6 +18,11 @@ export function getBaseUrl(): string {
   return process.env.NEXTAUTH_URL ?? "http://localhost:3000";
 }
 
+/** Whether login cookies need the Secure flag and the __Secure- name prefix. */
+export function usesSecureCookies(): boolean {
+  return getBaseUrl().startsWith("https://");
+}
+
 export function getEncryptionKeyHex(): string {
   const value = readEnv("ENCRYPTION_KEY");
   if (!HEX_32_BYTE.test(value)) {
@@ -110,7 +115,7 @@ export async function isPublicDemoHost(): Promise<boolean> {
  * Optional sign-in allowlist.
  *
  * A self-hosted instance on a public domain is open to signup: the email
- * provider creates an account for whoever asks for a magic link, and that
+ * provider creates an account for whoever asks for a sign-in code, and that
  * account gets its own workspace. ALLOWED_EMAILS closes it to a comma-separated
  * list of addresses. Left unset, sign-in behaves exactly as before, so an
  * existing deployment is unaffected.
