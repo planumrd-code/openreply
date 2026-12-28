@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/db/client';
 import { getDMQueue, MESSAGE_JOB_NAME, POSTBACK_JOB_NAME } from '@/lib/queue/client';
 import { parseCommentEvents, parseMessageEvents, parsePostbackEvents, parseReadEvents } from '@/lib/meta/webhook';
+import { enqueueAlerts } from '@/lib/alerts/queue';
+import { parseAlertEvents } from '@/lib/alerts/events';
 import { Prisma, type InstagramProvider } from '@/app/generated/prisma/client';
 
 const OPENING_DM_READ_FALLBACK_DELAY_MS = 5 * 60 * 1000;
@@ -179,6 +181,13 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
         );
       }
     }
+
+    await enqueueAlerts(
+      parseAlertEvents(payload).flatMap(({ instagramId, ...event }) => {
+        const account = accountMap.get(instagramId);
+        return account ? [{ ...event, accountId: account.id }] : [];
+      })
+    );
 
     await prisma.webhookEvent.update({
       where: { id: webhookEvent.id },

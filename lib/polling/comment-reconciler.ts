@@ -29,6 +29,7 @@ import { MAX_COMMENT_SEND_ATTEMPTS } from "@/lib/queue/comment-delivery";
 import { hasLegacyUnconfirmedDelivery } from "@/lib/instagram/delivery-errors";
 import { prisma } from "@/lib/db/client";
 import { getDMQueue } from "@/lib/queue/client";
+import { enqueueAlerts } from "@/lib/alerts/queue";
 import {
   getRecentMediaComments,
   getUserMedia,
@@ -47,6 +48,9 @@ const LOOKBACK_HOURS = Number(process.env.COMMENT_POLL_LOOKBACK_HOURS ?? 72);
 // Hard cap on how many new comments a single campaign can enqueue per sweep, so
 // a viral post drains gradually instead of bursting into the comment API.
 const MAX_NEW_PER_SWEEP = Number(process.env.COMMENT_POLL_MAX_PER_SWEEP ?? 30);
+// Only a comment this fresh is still news on a phone. Older ones are picked up
+// when a campaign is switched on, and would arrive as a burst of old alerts.
+const ALERT_MAX_AGE_MS = 60 * 60 * 1000;
 // For "any post" campaigns, how many recent posts to scan.
 const RECENT_MEDIA_LIMIT = 10;
 
@@ -289,6 +293,23 @@ async function sweepCampaign({
             : undefined,
         source: "POLLING",
       });
+      if (Date.now() - Date.parse(c.timestamp) < ALERT_MAX_AGE_MS) {
+        await enqueueAlerts([
+          {
+            accountId: account.id,
+            kind: "COMMENT",
+            externalId: c.id,
+            senderId: c.from!.id,
+            senderName: c.from?.username,
+            text: c.text ?? "",
+            mediaId,
+            originalMediaId:
+              automation.postId && mediaId !== automation.postId
+                ? automation.postId
+                : undefined,
+          },
+        ]);
+      }
       stat.enqueued += 1;
     }
   }

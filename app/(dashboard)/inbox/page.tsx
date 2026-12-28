@@ -14,6 +14,8 @@ import type { Locale } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
+import { AlertReply } from "@/components/alert-reply";
+import type { AlertDetails } from "@/app/api/alerts/[id]/route";
 import { readCache, writeCache } from "@/lib/client-cache";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
 import type { ThreadMessage } from "@/app/api/instagram/conversations/[id]/route";
@@ -59,10 +61,30 @@ export default function InboxPage() {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
+  // The notification this page was opened from, until its conversation is found.
+  const [alert, setAlert] = useState<AlertDetails | null>(null);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const conversationRequests = useRef(new Set<string>());
 
   const active = conversations.find((c) => c.id === activeId) ?? null;
+
+  // Opened from a notification: switch to its account and find its conversation.
+  useEffect(() => {
+    const alertId = new URLSearchParams(window.location.search).get("alert");
+    if (!alertId) return;
+    // Drop it from the address, so a reload does not reopen the same chat.
+    window.history.replaceState(null, "", "/inbox");
+    fetch(`/api/alerts/${encodeURIComponent(alertId)}`)
+      .then((r) => r.json())
+      .then((payload) => {
+        if (!payload.success) return;
+        const details: AlertDetails = payload.data;
+        setSelectedAccountId(details.instagramAccountId);
+        setAlert(details);
+      })
+      .catch(() => {});
+  }, []);
 
   // Accounts for the selector; default to the first connected account. Uses the
   // lightweight accounts endpoint (one query) rather than the heavy dashboard
@@ -209,6 +231,29 @@ export default function InboxPage() {
     setThreadLoading(!cached.data);
   }
 
+  // The conversation behind the notification. A new one can take a few refreshes
+  // to be listed.
+  const alertConversation =
+    alert && alert.instagramAccountId === selectedAccountId
+      ? conversations.find(
+          (c) =>
+            !c.detailsUnavailable &&
+            (c.contact.id === alert.senderId ||
+              (alert.senderName !== null && c.contact.username === alert.senderName))
+        )
+      : undefined;
+  const alertConversationId = alertConversation?.id;
+  // A message opens straight in its chat. A comment stays on screen, because it
+  // is not part of the chat and allows a private message of its own.
+  const opensInChat = alert?.kind === "MESSAGE";
+  useEffect(() => {
+    if (!alertConversationId || !opensInChat) return;
+    // Intentional hand-over from the notification to the thread.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAlert(null);
+    openConversation(alertConversationId);
+  }, [alertConversationId, opensInChat]);
+
   async function handleSend() {
     const text = draft.trim();
     if (!text || !active?.contact.id || sending) return;
@@ -270,7 +315,10 @@ export default function InboxPage() {
           <AccountSelect
             accounts={accounts}
             value={selectedAccountId}
-            onChange={setSelectedAccountId}
+            onChange={(id) => {
+              setAlert(null);
+              setSelectedAccountId(id);
+            }}
             includeAll={false}
           />
         )}
@@ -281,7 +329,7 @@ export default function InboxPage() {
             once a thread is open (ManyChat-style); on sm+ it is always shown. */}
         <div
           className={`min-h-0 flex-col border-b border-border sm:flex sm:border-b-0 sm:border-r ${
-            active ? "hidden" : "flex"
+            active || alert ? "hidden" : "flex"
           }`}
         >
           <div className="shrink-0 border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
@@ -301,7 +349,10 @@ export default function InboxPage() {
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => openConversation(c.id)}
+                    onClick={() => {
+                      setAlert(null);
+                      openConversation(c.id);
+                    }}
                     className={`block w-full border-b border-border px-4 py-3 text-left ${
                       isActive ? "bg-surface-hover" : "hover:bg-surface-hover"
                     }`}
@@ -333,9 +384,24 @@ export default function InboxPage() {
         {/* Thread. On mobile it is only shown once a conversation is open and
             fills the pane; on sm+ it always sits beside the list. */}
         <div
-          className={`min-h-0 flex-col ${active ? "flex" : "hidden sm:flex"}`}
+          className={`min-h-0 flex-col ${active || alert ? "flex" : "hidden sm:flex"}`}
         >
-          {!active ? (
+          {alert ? (
+            <AlertReply
+              key={alert.id}
+              alert={alert}
+              onOpenChat={
+                alertConversationId
+                  ? () => {
+                      setAlert(null);
+                      openConversation(alertConversationId);
+                    }
+                  : undefined
+              }
+              onClose={() => setAlert(null)}
+              onSent={() => void loadConversations(true)}
+            />
+          ) : !active ? (
             <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted">
               {t("Select a conversation to read and reply.")}
             </div>
