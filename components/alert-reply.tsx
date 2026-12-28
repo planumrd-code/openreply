@@ -57,7 +57,8 @@ export function AlertReply({
   return (
     <>
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
-        <button type="button" onClick={onClose} className="-ml-1 rounded px-2 py-1 text-muted hover:text-foreground">
+        <button type="button" onClick={onClose} className="-ml-1 min-h-11 shrink-0 rounded-lg border border-border px-3 text-foreground hover:bg-surface-hover">
+          <span aria-hidden="true">← </span>
           {t("Back")}
         </button>
         <span className="truncate">{alert.senderName ? `@${alert.senderName}` : t("Someone")}</span>

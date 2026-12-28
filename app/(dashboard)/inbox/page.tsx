@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n/provider";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import { AlertReply } from "@/components/alert-reply";
+import { SendCampaign } from "@/components/send-campaign";
 import type { AlertDetails } from "@/app/api/alerts/[id]/route";
 import { readCache, writeCache } from "@/lib/client-cache";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
@@ -231,6 +232,32 @@ export default function InboxPage() {
     setThreadLoading(!cached.data);
   }
 
+  // On a phone the chat covers the list, so the phone's own back button or
+  // gesture has to return to the list. Give an open chat its own history entry,
+  // and drop that entry when the chat is closed from the screen.
+  const chatOpen = activeId !== null || alert !== null;
+  const hasChatEntry = useRef(false);
+  useEffect(() => {
+    if (chatOpen === hasChatEntry.current) return;
+    if (!chatOpen) {
+      hasChatEntry.current = false;
+      window.history.back();
+    } else if (window.matchMedia("(max-width: 639px)").matches) {
+      hasChatEntry.current = true;
+      window.history.pushState(null, "", "/inbox");
+    }
+  }, [chatOpen]);
+  useEffect(() => {
+    function closeChat() {
+      if (!hasChatEntry.current) return;
+      hasChatEntry.current = false;
+      setActiveId(null);
+      setAlert(null);
+    }
+    window.addEventListener("popstate", closeChat);
+    return () => window.removeEventListener("popstate", closeChat);
+  }, []);
+
   // The conversation behind the notification. A new one can take a few refreshes
   // to be listed.
   const alertConversation =
@@ -411,9 +438,10 @@ export default function InboxPage() {
                 <button
                   type="button"
                   onClick={() => setActiveId(null)}
-                  className="-ml-1 rounded px-2 py-1 text-muted hover:text-foreground sm:hidden"
+                  className="-ml-1 min-h-11 shrink-0 rounded-lg border border-border px-3 text-foreground hover:bg-surface-hover sm:hidden"
                   aria-label={t("Back to conversations")}
                 >
+                  <span aria-hidden="true">← </span>
                   {t("Back")}
                 </button>
                 <span className="truncate">
@@ -443,7 +471,7 @@ export default function InboxPage() {
                             : "bg-surface text-foreground border border-border"
                         }`}
                       >
-                        <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                        <p className="whitespace-pre-wrap break-words">{m.text || t("(no text)")}</p>
                         <p
                           className={`mt-1 text-[10px] ${
                             m.fromMe ? "text-white/70" : "text-zinc-500"
@@ -461,12 +489,27 @@ export default function InboxPage() {
                 {sendError && (
                   <p className="mb-2 text-xs text-error">{sendError}</p>
                 )}
+                {active.contact.id && !active.detailsUnavailable && (
+                  <SendCampaign
+                    key={active.id}
+                    instagramAccountId={selectedAccountId}
+                    recipientId={active.contact.id}
+                    recipientName={active.contact.username}
+                    onSent={() => {
+                      void loadMessages(active.id, true);
+                      void loadConversations(true);
+                    }}
+                  />
+                )}
                 <div className="flex items-end gap-2">
                   <textarea
                     disabled={active.detailsUnavailable || !active.contact.id}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={handleKeyDown}
+                    // iOS can leave the page shifted up once the keyboard
+                    // closes, with the Back button out of reach.
+                    onBlur={() => window.scrollTo(0, 0)}
                     rows={1}
                     placeholder={t("Write a reply…  (Enter to send, Shift+Enter for a new line)")}
                     className="max-h-32 min-h-[40px] flex-1 resize-none rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"

@@ -23,13 +23,11 @@ import { prisma } from "@/lib/db/client";
 import {
   MetaApiError,
   RateLimitError,
-  TokenExpiredError,
   getUserFollowStatus,
   resolveRecipientName,
   sendCommentReply,
   sendDirectMessage,
   sendDirectMessageWithButton,
-  sendDirectMessageWithLinkButton,
   sendPrivateReply,
   sendPrivateReplyWithButton,
   sendPrivateReplyWithLinkButton,
@@ -39,6 +37,13 @@ import {
   hasInstagramCredentials,
   type InstagramContext,
 } from "@/lib/instagram/provider";
+import {
+  buildInlineLinkFallback,
+  buildLinkButtons,
+  isTemplateRejection,
+  scheduleFollowUp,
+  sendRevealDirectMessage,
+} from "@/lib/campaigns/reveal";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import {
   ACCOUNT_BLOCK_PAUSE_MS,
@@ -56,14 +61,11 @@ import {
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import {
-  buildTrackedUrl,
   renderMessageWithTracking,
   renderMessageWithoutLink,
 } from "@/lib/tracking/message";
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 import { hashRecipientId } from "@/lib/tracking/server";
-
-import { ZernioApiError } from "@/lib/zernio/client";
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
@@ -120,17 +122,6 @@ function formatError(error: unknown): string {
   return "Unknown error";
 }
 
-// Meta rejections that a plain-text retry cannot fix: the send was refused for
-// the conversation, not for the button template. Retrying as text just burns
-// the attempt and — worse — overwrites the real error with a misleading one
-// ("invalid for a private reply", because the first attempt already used up the
-// comment's single allowed private reply).
-const NON_TEMPLATE_REJECTIONS = [
-  /outside of allowed window/i,
-  /invalid for a private reply/i,
-  /requested user cannot be found/i,
-];
-
 // Code 100, subcode 2534001: "the thread owner has archived or deleted this
 // conversation". Instagram gives this same answer when one commenter has
 // closed their DMs and when it refuses every new conversation from the account
@@ -147,157 +138,6 @@ function isThreadRefusal(error: unknown): boolean {
 
 const ACCOUNT_BLOCK_HOLD_MESSAGE =
   "Instagram is refusing new conversations from this account (an account-wide block, not this commenter); DM held until it lifts";
-
-function isTemplateRejection(error: unknown): boolean {
-  if (
-    error instanceof TokenExpiredError ||
-    error instanceof RateLimitError ||
-    error instanceof ZernioApiError
-  ) {
-    return false;
-  }
-  // Falling back is another send: allow it only for a proven template error.
-  return error instanceof MetaApiError && error.code === 100 &&
-    /template|button/i.test(error.message) &&
-    !NON_TEMPLATE_REJECTIONS.some((pattern) => pattern.test(error.message));
-}
-
-type WorkerTrackedLink = {
-  slug: string;
-  label: string | null;
-  destinationUrl: string;
-};
-
-/**
- * Build the tappable link buttons for a DM. The first link uses the campaign's
- * `linkButtonLabel`; each additional link uses its own stored `label`. Capped at
- * Meta's 3-button limit for a button template.
- */
-function buildLinkButtons(
-  trackedLinks: WorkerTrackedLink[],
-  primaryLabel: string | null,
-  recipientToken: string
-): { title: string; url: string }[] {
-  return trackedLinks.slice(0, 3).map((link, index) => ({
-    url: buildTrackedUrl(link.slug, undefined, recipientToken),
-    title:
-      (index === 0 ? primaryLabel : link.label) || link.label || "Open link",
-  }));
-}
-
-/**
- * Fallback text when Meta rejects the button template: render the primary link
- * inline, then append any extra tracked URLs on their own lines so no link is
- * lost.
- */
-function buildInlineLinkFallback(
-  message: string,
-  commenterName: string | null | undefined,
-  trackedLinks: WorkerTrackedLink[],
-  bodyText: string,
-  recipientToken: string
-): string {
-  const base =
-    renderMessageWithTracking({
-      message,
-      commenterName,
-      trackedLinks,
-      recipientToken,
-    }) || bodyText;
-  const extraUrls = trackedLinks
-    .slice(1)
-    .map((link) => buildTrackedUrl(link.slug, undefined, recipientToken));
-  return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
-}
-
-type RevealAutomation = {
-  dmMessage: string;
-  linkButtonLabel: string | null;
-  trackedLinks: WorkerTrackedLink[];
-  instagramAccount: { instagramId: string };
-};
-
-/**
- * Deliver a campaign's reveal message as a direct message. Shared by the
- * button-tap (postback) path and the DM keyword-trigger path — both already
- * have an open conversation with the user, so neither uses a private reply.
- */
-async function sendRevealDirectMessage({
-  accessToken,
-  automation,
-  userId,
-  commenterName,
-  context,
-}: {
-  accessToken: InstagramContext;
-  automation: RevealAutomation;
-  userId: string;
-  commenterName: string | null;
-  context: string;
-}): Promise<void> {
-  if (automation.trackedLinks.length === 0) {
-    await sendDirectMessage({
-      context: accessToken,
-      instagramAccountId: automation.instagramAccount.instagramId,
-      userId: userId,
-      message: renderMessageWithTracking({
-        message: automation.dmMessage,
-        commenterName,
-        trackedLinks: automation.trackedLinks,
-      }),
-    });
-    return;
-  }
-
-  // Try button template first; if Meta rejects it, fall back to inline links.
-  const bodyText =
-    renderMessageWithoutLink({
-      message: automation.dmMessage,
-      commenterName,
-    }) || "Here's your link:";
-  const recipientToken = hashRecipientId(userId);
-  const buttons = buildLinkButtons(
-    automation.trackedLinks,
-    automation.linkButtonLabel,
-    recipientToken
-  );
-
-  try {
-    await sendDirectMessageWithLinkButton({
-      context: accessToken,
-      instagramAccountId: automation.instagramAccount.instagramId,
-      userId: userId,
-      text: bodyText,
-      buttons: buttons,
-    });
-  } catch (buttonError) {
-    // A closed messaging window rejects the text retry too, so don't let it
-    // overwrite the original error with a misleading one.
-    if (!isTemplateRejection(buttonError)) throw buttonError;
-
-    console.log(
-      `[DM Worker] Button template rejected in ${context}, falling back to inline link:`,
-      formatError(buttonError)
-    );
-    try {
-      await sendDirectMessage({
-        context: accessToken,
-        instagramAccountId: automation.instagramAccount.instagramId,
-        userId: userId,
-        message: buildInlineLinkFallback(
-          automation.dmMessage,
-          commenterName,
-          automation.trackedLinks,
-          bodyText,
-          recipientToken
-        ),
-      });
-    } catch (fallbackError) {
-      throw classifySendError(fallbackError);
-    }
-  }
-}
-
 
 function connectionScope(data: DmQueueJob) {
   return data.accountConnectionId ? { instagramAccountId: data.accountConnectionId } : {};
@@ -1307,24 +1147,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The
     // deterministic job id dedupes repeat button taps to one follow-up per user.
-    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-      const delayMs =
-        Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000;
-      await getDMQueue().add(
-        FOLLOWUP_JOB_NAME,
-        {
-          instagramAccountId: automation.instagramAccount.instagramId,
-          accountConnectionId: automation.instagramAccountId,
-          userId,
-          automationId: automation.id,
-          commenterName,
-        },
-        {
-          delay: delayMs,
-          jobId: `followup_${automation.id}_${userId}`,
-        },
-      );
-    }
+    await scheduleFollowUp(automation, userId, commenterName);
     await prisma.dmLog.upsert({
       where: {
         automationId_commentId: {
@@ -1656,22 +1479,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
         // The link has been delivered, so the appreciation follow-up applies
         // here exactly as it does after a button tap. Not scheduled behind the
         // follow prompt — no link went out yet in that branch.
-        if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              accountConnectionId: automation.instagramAccountId,
-              userId: senderId,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
-        }
+        await scheduleFollowUp(automation, senderId, commenterName);
       }
 
       await prisma.dmLog.upsert({
