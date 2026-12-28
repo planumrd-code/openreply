@@ -42,6 +42,7 @@ const {
     operationalEvent: {
       create: vi.fn(),
     },
+    linkClick: { findFirst: vi.fn() },
   },
   mockSendPrivateReply: vi.fn(),
   mockSendPrivateReplyWithLinkButton: vi.fn(),
@@ -2166,4 +2167,51 @@ it("retains the public reply claim if sending succeeded but its log write failed
   await process({ ...createMockJob(), id: "next-poll" });
   expect(sendCommentReply).toHaveBeenCalledTimes(1);
   expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+});
+
+describe("DM Worker — follow-up only if the link was not opened", () => {
+  const job = {
+    name: "process-followup",
+    data: { instagramAccountId: "ig_456", userId: "commenter_999", automationId: "auto_789" },
+    id: "followup_job_001",
+    attemptsMade: 0,
+  };
+  const withFollowUp = (followUpOnlyIfNotOpened: boolean) =>
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...mockAutomation,
+      followUpEnabled: true,
+      followUpMessage: "No rush",
+      followUpOnlyIfNotOpened,
+    });
+
+  it("skips someone who already opened the link", async () => {
+    withFollowUp(true);
+    mockPrisma.linkClick.findFirst.mockResolvedValue({ id: "click_1" });
+    await getProcessor()(job);
+    expect(mockPrisma.linkClick.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { automationId: "auto_789", recipientHash: hashRecipientId("commenter_999") },
+      })
+    );
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("reminds someone who has not opened it", async () => {
+    withFollowUp(true);
+    mockPrisma.linkClick.findFirst.mockResolvedValue(null);
+    await getProcessor()(job);
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "commenter_999",
+      "No rush"
+    );
+  });
+
+  it("still sends to everyone when the option is off", async () => {
+    withFollowUp(false);
+    mockPrisma.linkClick.findFirst.mockResolvedValue({ id: "click_1" });
+    await getProcessor()(job);
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
 });

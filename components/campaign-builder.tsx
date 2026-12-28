@@ -50,6 +50,7 @@ interface LoadedCampaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  followUpOnlyIfNotOpened?: boolean;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -184,6 +185,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState("");
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
+  const [followUpOnlyIfNotOpened, setFollowUpOnlyIfNotOpened] = useState(false);
 
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
@@ -293,6 +295,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setFollowUpMessage(c.followUpMessage ?? "");
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
+        setFollowUpOnlyIfNotOpened(c.followUpOnlyIfNotOpened ?? false);
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -433,6 +436,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       followUpEnabled,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
+      followUpOnlyIfNotOpened: followUpEnabled && followUpOnlyIfNotOpened,
       isActive: activeValue,
     };
 
@@ -988,6 +992,17 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     : t("Sent right after they tap through.")}
                   {" {username}"} {t("personalizes it. Max 24 hours, to stay inside Instagram's messaging window.")}
                 </p>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-foreground">
+                    {t("Only if they haven't opened the link")}
+                  </span>
+                  <Toggle
+                    on={followUpOnlyIfNotOpened}
+                    onToggle={() =>
+                      setFollowUpOnlyIfNotOpened(!followUpOnlyIfNotOpened)
+                    }
+                  />
+                </div>
               </div>
             )}
           </div>

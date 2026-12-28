@@ -323,6 +323,8 @@ model Automation {
   // Minutes to wait after the link is delivered before sending the follow-up.
   // 0 sends it right away.
   followUpDelayMinutes Int @default(0)
+  // Skip the follow-up for anyone who has already opened the tracked link.
+  followUpOnlyIfNotOpened Boolean  @default(false)
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])

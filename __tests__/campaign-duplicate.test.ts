@@ -41,6 +41,7 @@ const sourceCampaign = {
   followUpEnabled: true,
   followUpMessage: "Thanks for grabbing it!",
   followUpDelayMinutes: 30,
+  followUpOnlyIfNotOpened: true,
   publicReplyEnabled: true,
   publicReplyMessage: "Sent!",
   publicReplyMessages: ["Sent!", "Check your DMs"],

@@ -35,6 +35,7 @@ interface Campaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  followUpOnlyIfNotOpened?: boolean;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -288,6 +289,8 @@ export default function CampaignDetailPage() {
               {campaign.followUpDelayMinutes && campaign.followUpDelayMinutes > 0
                 ? t("Sent {minutes} min after the link.", { minutes: campaign.followUpDelayMinutes })
                 : t("Sent right after the link.")}
+              {campaign.followUpOnlyIfNotOpened &&
+                ` ${t("Only if they haven't opened the link")}.`}
             </p>
           </Summary>
         )}

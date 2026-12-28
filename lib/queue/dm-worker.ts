@@ -1419,6 +1419,19 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
     return;
   }
 
+  // A reminder is only for people who have not opened the link. Checked when
+  // the delay is up, so a click at any point before then cancels it.
+  if (automation.followUpOnlyIfNotOpened) {
+    const click = await prisma.linkClick.findFirst({
+      where: {
+        automationId: automation.id,
+        recipientHash: hashRecipientId(userId),
+      },
+      select: { id: true },
+    });
+    if (click) return;
+  }
+
   let accessToken: InstagramContext;
   try {
     accessToken = await createInstagramContext(
